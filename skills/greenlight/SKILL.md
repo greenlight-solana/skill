@@ -6,7 +6,7 @@ license: MIT
 
 # Greenlight
 
-Greenlight lets an agent trade on someone's Phoenix account without the power to wreck it. The account's owner, the **parent**, gives each agent, a **child**, a policy: which markets, how large, how low the account may go, and until when. The program checks every order on chain and refuses what the policy does not allow. A child can never withdraw, and the parent can take the rights back at any time.
+Greenlight lets an agent trade on someone's Phoenix account without the power to wreck it. The account's owner, the **parent**, gives each agent, a **child**, a policy: which markets, how large, how low an order may take the account, and until when. The program checks every order on chain and refuses what the policy does not allow. A child can never withdraw, and the parent can take the rights back at any time.
 
 Everything goes through one tool, the file beside this one. It needs Node 20 or newer and nothing else:
 
@@ -16,17 +16,21 @@ node <this folder>/greenlight.mjs <command>
 
 - **Output:** every command prints one JSON object with a plain-words `message`.
 - **Exit code:** 0 means done. 2 means the policy blocked your order. 1 means anything else went wrong.
-- **Network:** set `GREENLIGHT_RPC_URL` to the RPC address. Without it, the public mainnet RPC is used. The JSON says which network you are on. `"network": "mainnet"` is real money.
+- **Network:** set `GREENLIGHT_RPC_URL` to the RPC address. Or the person puts the address in the file `~/.greenlight/rpc-url`, on one line: every session then uses it, and the address, which can hold a key, never passes through you. Without either, the public mainnet RPC is used. The JSON says which network you are on. `"network": "mainnet"` is real money.
 
 ## Rules
 
-- **Use only your own key,** the one `keygen` made under your name. Never ask for, read or use the parent's key or another agent's.
+- **Use only your own key,** the one `keygen` made under your name. Never ask for, read or use the parent's key or another agent's. In a new session, if you do not know the name you used, ask. A key that is already in `~/.greenlight` is yours to use only once the person says it is.
 - **Check `status` before you trade,** and trade by what it reports, not by what you asked for. If you have no rights, say so and stop.
 - **A blocked order is final for those values.** Do not send it again unchanged, and do not look for a way around it. Change the order, or report the reason.
-- **Ask for the least the task needs, and grant the least:** the fewest markets, the smallest sizes, the shortest time.
+- **A floor stops orders, not losses.** Your limits are checked when you send an order and at no other time. A position that is already open can lose more than `--risk` or the floor allows, and nothing closes it for you. Never tell the person otherwise.
+- **Close with `--reduce-only`.** An order that can only shrink a position is let through even when the account is under a floor. Without it, a closing order is held to the floors like any other.
+- **When your policy ends, you can no longer close.** Expired, stopped or revoked, it lets no order through, a closing one included, and what you opened stays open on the account. Ask for time that covers the exit as well as the entry, close before it runs out, and tell the parent what you leave open.
+- **Ask for the least the task needs, and grant the least:** the fewest markets, the smallest sizes, the shortest time that still covers the exit.
 - **Never make up a number.** `status` shows what the account is worth and what a market trades at, before you have any rights, and `--risk` sets the floor for you. If you still cannot work out a limit, ask. Do not propose a placeholder for the person to fix.
-- **When unsure, add `--dry-run`** to `order`, `cancel`, `grant` or `revoke`. It shows what would happen and sends nothing.
+- **When unsure, add `--dry-run`** to `order`, `cancel`, `grant` or `revoke`. It shows what would happen and sends nothing. On an order it is also a quote: the price that size would fill at now.
 - **An order that rests is not a fill.** Nothing tells you when it fills: look at your position in `status`. Cancel what you no longer want resting.
+- **Look when you have something to decide, not in a loop.** Every command makes about a dozen requests at once, and the public RPC soon turns a loop away. To watch a position closely, ask the person for an RPC of their own.
 
 ## When a person owns the account
 
@@ -34,10 +38,10 @@ You are the child. The person signs in the Greenlight web app with their own wal
 
 1. Make your key once, under a name of your own: `keygen --name scout`. It prints your address.
 2. Look before you ask: `status --name scout --parent <their wallet address> --market SOL`. It shows what the account is worth and what SOL trades at. If you were not told their wallet address, ask for it.
-3. Propose the limits you need: `propose --name scout --market SOL:0.5:2 --risk 100 --ttl 24h --note "Buy 1.5 SOL in small orders today."` `--risk 100` means the account may lose at most $100: the tool sets the floor from what the account is worth. It also says what your sizes come to in dollars, and refuses limits that could not work. Give the person the link it prints. It opens the policy form filled in, and they can change anything before they sign, or close the page.
+3. Propose the limits you need: `propose --name scout --market SOL:0.5:2 --risk 100 --ttl 24h --note "Buy 1.5 SOL in small orders today."` `--risk 100` sets the floor $100 under what the account is worth now, and orders that would take it lower are blocked. It is not a cap on losses: see the rules. The tool also says what your sizes come to in dollars, and refuses limits that could not work. A note is at most 140 characters. Give the person the link it prints. It opens the policy form filled in, and they can change anything before they sign, or close the page.
 4. See what you were given: `status --name scout --wait 10m`. It may differ from what you proposed.
-5. Trade: `order buy SOL 0.5 --name scout`. It fills at once or fails.
-6. To leave an order waiting at a price: `order buy SOL 0.5 --limit 148.20 --name scout`. Your policy has to allow it: ask in `propose` with `--resting 2 --order-life 10m`. `cancel <id> --name scout` takes one off the book, and `cancel --all` every one.
+5. Trade: `order buy SOL 0.5 --name scout`. It fills at once or fails. To close: `order sell SOL 0.5 --reduce-only --name scout`.
+6. To leave an order waiting at a price: `order buy SOL 0.5 --limit 148.20 --name scout`. Your policy has to allow it: ask in `propose` with `--resting 2 --order-life 10m`. `cancel <id> --name scout` takes one off the book, and `cancel --all` every one. To take a profit at a price, leave a limit order there with `--reduce-only` rather than watching the price yourself.
 
 ## When an agent owns the account
 
@@ -57,11 +61,11 @@ You are the child. The person signs in the Greenlight web app with their own wal
 | Option | Example | Meaning |
 | --- | --- | --- |
 | `--market` | `SOL:0.5:2` | Market, largest order, largest position, in the market's own unit. Repeat for up to 8 markets |
-| `--risk` | `100` | The most the account may lose, in USDC. The tool sets the floor that far under what the account is worth now |
+| `--risk` | `100` | Sets the floor this many USDC under what the account is worth now. It blocks orders that would take the account lower. It closes nothing, so an open position can lose more |
 | `--floor` | `1000` | Or name the floor yourself: account value, in USDC, that an order must not go below. Not with `--risk` |
 | `--min-free` | `500` | Free collateral, in USDC, that an order must leave behind |
 | `--reduce-only` | | The agent may only shrink positions. A market is then written `SOL:0.5` |
-| `--ttl` | `24h`, `7d` | How long the policy lasts from the moment it is granted |
+| `--ttl` | `24h`, `7d` | How long the policy lasts from the moment it is granted. Once it is over the agent cannot close what it opened |
 | `--resting` with `--order-life` | `3`, `10m` | Let the agent leave up to 3 orders resting on the book at once, each for at most 10 minutes (or `2h`). Left out, it may leave none: every order fills at once or fails |
 | `--fees` | `0.05` | Make sure the agent has this much SOL for network fees: only what is missing is sent. Left out, an agent with almost none is topped up to 0.005, which pays for hundreds of orders, and one with enough is sent nothing. `0` means never |
 
@@ -78,10 +82,15 @@ Each example shows the fields that matter. Addresses are shortened here. The too
   "message": "You may trade SOL, up to 0.5 per order and 2 in total, for 23 hours 58 minutes more. Your orders are blocked if they would leave less than $500 of free collateral or bring the account below $1,000. The account is worth $1,262.83, with $1,139.29 free. Its open position comes to $273.62, which is 0.22x leverage. SOL is at $182.41. You have 0.005 SOL for network fees.",
   "network": "mainnet",
   "policy": { "markets": [{ "market": "SOL", "max_order": "0.5", "max_position": "2" }], "min_free_collateral": "500", "min_account_value": "1000", "reduce_only": false, "seconds_left": 86280 },
-  "account": { "value": "1262.83", "free_collateral": "1139.29", "leverage": "0.22", "positions": [{ "market": "SOL", "side": "long", "size": "1.5", "value": "273.615", "leverage": "0.22" }] },
+  "account": {
+    "value": "1262.83", "free_collateral": "1139.29", "unrealized_pnl": "3.315", "positions_value": "273.615", "leverage": "0.22",
+    "positions": [{ "market": "SOL", "side": "long", "size": "1.5", "entry_price": "180.2", "mark_price": "182.41", "value": "273.615", "leverage": "0.22", "unrealized_pnl": "3.315" }]
+  },
   "prices": { "SOL": "182.41" }
 }
 ```
+
+A position's `entry_price`, `mark_price` and `unrealized_pnl` say how it is doing, in USDC. They are for the account's whole position in that market, which may be more than you opened.
 
 When you have none, `has_rights` is false and `reason` says why: `no_policy`, `policy_expired`, `policy_stopped` (the owner stopped every agent, and your policy is still there: ask for it to be granted again), `access_revoked` (Greenlight does not hold the account's trading rights now) or `no_phoenix_account`. `account` and `prices` are there all the same. `prices` covers the markets you may trade, and any you name with `--market SOL`.
 
@@ -131,7 +140,7 @@ When you have none, `has_rights` is false and `reason` says why: `no_policy`, `p
 }
 ```
 
-`blocked` is one of `order_too_large`, `position_too_large`, `market_not_allowed`, `below_min_free_collateral`, `below_account_floor`, `reduce_only`, `policy_expired`, `policy_stopped`, `no_policy`, `access_revoked`, `resting_orders_not_allowed` (your policy lets no order rest) and `too_many_resting_orders`. A blocked order is still sent, on purpose: the failed transaction is the record the parent sees. `--worst-price 185` sets the worst price an order accepts, and `--reduce-only` makes it one that can only shrink a position.
+`blocked` is one of `order_too_large`, `position_too_large`, `market_not_allowed`, `below_min_free_collateral`, `below_account_floor`, `reduce_only`, `policy_expired`, `policy_stopped`, `no_policy`, `access_revoked`, `resting_orders_not_allowed` (your policy lets no order rest) and `too_many_resting_orders`. A blocked order is still sent, on purpose: the failed transaction is the record the parent sees. `--worst-price 185` sets the worst price an order accepts, and `--reduce-only` makes it one that can only shrink a position. When a refusal ends by telling you to send the order again with `--reduce-only`, do: it was a closing order, and those are not held to the floors.
 
 **`grant <agent address> --name main --market SOL:0.5:2 --min-free 500 --floor 1000 --ttl 24h`**:
 
@@ -171,6 +180,8 @@ Granting again to the same agent replaces its policy, and sends it SOL again onl
 - **A wallet that is not a key file:** `grant`, `revoke`, `stop-all`, `order` and `cancel` take `--unsigned --wallet <address>`. They then print the transaction in base64 for that wallet to sign and send within about a minute.
 - **A key file from somewhere else:** `--key <path>` in place of `--name`.
 - **The parent is remembered:** after `status` or `propose` with `--parent`, later commands under the same `--name` do not need it again.
-- **No SOL for fees:** `order` says so and sends nothing. Ask the parent to send a little to your address.
+- **No SOL for fees:** `order` says so and sends nothing. Ask the parent to send a little to your address. Every order you send costs about 0.000005 SOL, a blocked one too.
+- **No price history:** the tool gives what a market trades at now and nothing older. For anything older use another source, and say which.
+- **An RPC that refuses:** `rpc_refused` means the RPC's key is wrong, or works only from certain addresses or websites. Trying again changes nothing: ask the person for one that works from this machine.
 - **A sandbox may refuse the tool.** It needs the network, and it keeps your key in `~/.greenlight`. If a command fails with `key_folder_refused` or `no_network`, ask the person to allow it. Do not keep the key somewhere else to get round it.
 - **Errors** look like `{"ok": false, "error": "no_network", "message": "…"}` with exit code 1. The `message` says what to do.

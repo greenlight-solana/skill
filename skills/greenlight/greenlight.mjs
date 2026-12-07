@@ -5926,9 +5926,33 @@ function rememberedParent(choice) {
 }
 
 // packages/kit/src/network.ts
+import { readFileSync as readFileSync2 } from "node:fs";
+import { join as join2 } from "node:path";
 var DEFAULT_RPC_URL = "https://api.mainnet-beta.solana.com";
+var RPC_FILE_NAME = "rpc-url";
+var RPC_SETTINGS = "GREENLIGHT_RPC_URL, or the file rpc-url in ~/.greenlight";
+function savedRpcUrl() {
+  const path = join2(home(), RPC_FILE_NAME);
+  let text2;
+  try {
+    text2 = readFileSync2(path, "utf8");
+  } catch (error62) {
+    if (error62.code === "ENOENT") {
+      return void 0;
+    }
+    throw new ToolError("bad_rpc_file", `The RPC address is kept in ${path}, and that file cannot be read. If a sandbox is in the way, ask the person to allow it.`);
+  }
+  const saved = text2.trim();
+  if (!saved) {
+    return void 0;
+  }
+  if (!/^https?:\/\/\S+$/.test(saved)) {
+    throw new ToolError("bad_rpc_file", `${path} should hold the RPC address and nothing else: one line that starts with http:// or https://. Ask the person to correct it.`);
+  }
+  return saved;
+}
 function rpcUrl(flag) {
-  return flag || process.env.GREENLIGHT_RPC_URL || DEFAULT_RPC_URL;
+  return flag || process.env.GREENLIGHT_RPC_URL || savedRpcUrl() || DEFAULT_RPC_URL;
 }
 function connect(url2) {
   return createSolanaRpc(url2);
@@ -5941,11 +5965,17 @@ function networkError(error62) {
   if (/fetch failed|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|network|socket/i.test(text2)) {
     return new ToolError(
       "no_network",
-      "The network did not answer. Check GREENLIGHT_RPC_URL. If a sandbox is blocking the network, ask the person to allow it."
+      `The network did not answer. Check the RPC address (${RPC_SETTINGS}). If a sandbox is blocking the network, ask the person to allow it.`
     );
   }
   if (/429|too many requests|rate limit/i.test(text2)) {
     return new ToolError("no_network", "The RPC is refusing requests for now (rate limit). Wait a little, or use an RPC of your own.");
+  }
+  if (/HTTP error \((401|403)\)/i.test(text2)) {
+    return new ToolError(
+      "rpc_refused",
+      `The RPC turned the request away. Its key is missing or wrong, or the key only works from certain addresses or websites and this machine is not one of them. Ask the person for an RPC address that works from here (${RPC_SETTINGS}). With none set, the public mainnet RPC is used.`
+    );
   }
   return new ToolError("network_error", `The network returned an error: ${text2.replace(/https?:\/\/\S+/g, "<rpc>").slice(0, 300)}`);
 }
@@ -38266,7 +38296,7 @@ function sol(lamports2) {
 async function readExchange(rpc) {
   const configAccount = await readAccount(rpc, PHOENIX_GLOBAL_CONFIG_ADDRESS);
   if (!configAccount) {
-    throw new ToolError("no_phoenix", "Phoenix is not on this network. Check GREENLIGHT_RPC_URL.");
+    throw new ToolError("no_phoenix", `Phoenix is not on this network. Check the RPC address (${RPC_SETTINGS}).`);
   }
   const config2 = decodeGlobalConfiguration(configAccount.data);
   const lookup = {
@@ -39166,10 +39196,25 @@ function phoenixError(code) {
 function freshOrderId() {
   return BigInt(Date.now()) * 1000000n + BigInt(Math.floor(Math.random() * 1e6));
 }
+var SKIPPED_FOR_REDUCE_ONLY = ["position_too_large", "below_min_free_collateral", "below_account_floor"];
+function onlyShrinks(side2, wouldBe) {
+  const after = wouldBe.positionBaseLots;
+  if (side2 === "sell") {
+    return after + wouldBe.filledBaseLots > 0n && after - wouldBe.restingBaseLots >= 0n;
+  }
+  return after - wouldBe.filledBaseLots < 0n && after + wouldBe.restingBaseLots <= 0n;
+}
+function blockedMessage(reason, asked, wouldBe) {
+  const why = refusal(reason, asked, wouldBe);
+  if (!wouldBe || asked.reduceOnly || !SKIPPED_FOR_REDUCE_ONLY.includes(reason) || !onlyShrinks(asked.side, wouldBe)) {
+    return why;
+  }
+  return `${why} An order that only shrinks a position is not held to this limit: send this one again with --reduce-only.`;
+}
 function restingOnSide(asked) {
   return liveOrders(asked.policy?.restingOrders ?? [], asked.slot).filter((order2) => order2.assetId === asked.market.assetId && order2.side === asked.side && !order2.reduceOnly).reduce((sum, order2) => sum + order2.baseLots, 0n);
 }
-function blockedMessage(reason, asked, wouldBe) {
+function refusal(reason, asked, wouldBe) {
   const { market, policy, baseLots } = asked;
   const limit = policy?.limits.find((entry) => entry.assetId === market.assetId);
   switch (reason) {
@@ -39414,7 +39459,8 @@ async function order(flags, positionals) {
     size: fromBaseLots(baseLots, market),
     ...limitTicks === null ? {} : { limit_price: price(ticksToPrice(limitTicks, market)) }
   };
-  const asked = { agent, exchange, market, side: side2, baseLots, policy, trader, now, slot, limitTicks, dryRun: flags["dry-run"] === true, common };
+  const reduceOnly = flags["reduce-only"] === true || policy?.reduceOnly === true;
+  const asked = { agent, exchange, market, side: side2, baseLots, policy, trader, now, slot, limitTicks, reduceOnly, dryRun: flags["dry-run"] === true, common };
   if (!signer2) {
     const built = await unsigned(rpc, [instruction], agent, budget);
     return {
@@ -39451,6 +39497,7 @@ function describeFees(have, asked) {
   }
   return send2 > 0n ? `The link asks that you have ${sol(asked)} SOL for network fees. You have ${solHeld(have)}, so the grant would send ${sol(send2)} SOL.` : `The link asks that you have ${sol(asked)} SOL for network fees, and you have ${solHeld(have)}, so the grant sends none.`;
 }
+var FLOOR_BLOCKS_ORDERS_ONLY = "A floor only blocks orders: a position that is already open can lose more, and nothing closes it for you.";
 function describeFloor(limits, margin) {
   if (limits.reduceOnly) {
     return "You would only be able to shrink positions, so no floor is asked for.";
@@ -39461,12 +39508,12 @@ function describeFloor(limits, margin) {
   }
   const worth = usd(margin.accountValue);
   if (limits.risk !== null) {
-    return `The floor is ${usd(floor)}: the account is worth ${worth} now, less the ${usd(toQuoteLots(limits.risk))} it may lose.`;
+    return `The floor is ${usd(floor)}: the account is worth ${worth} now, less the ${usd(toQuoteLots(limits.risk))} of --risk. ${FLOOR_BLOCKS_ORDERS_ONLY}`;
   }
   if (floor === 0n) {
-    return `The account is worth ${worth} now and no floor is asked for, so only the sizes cap what it can lose. --risk 100 would set a floor $100 under its worth.`;
+    return `The account is worth ${worth} now and no floor is asked for, so only the sizes hold your orders back. --risk 100 would set a floor $100 under its worth.`;
   }
-  return `The floor is ${usd(floor)} and the account is worth ${worth} now, so it can lose ${usd(margin.accountValue - floor)} before your orders are blocked.`;
+  return `The floor is ${usd(floor)} and the account is worth ${worth} now, so it can lose ${usd(margin.accountValue - floor)} before your orders are blocked. ${FLOOR_BLOCKS_ORDERS_ONLY}`;
 }
 async function propose(flags) {
   const agent = (await loadKey(flags)).address;
@@ -39509,7 +39556,7 @@ async function propose(flags) {
   if (margin && blocked) {
     throw new ToolError(
       "limits_block_everything",
-      `${blocked} Nothing was proposed. To cap what the account can lose, use --risk <dollars>: it sets the floor that far under what the account is worth.`,
+      `${blocked} Nothing was proposed. For a floor that leaves room, use --risk <dollars>: it sets the floor that far under what the account is worth.`,
       { account: viewAccount(margin) }
     );
   }
@@ -39840,6 +39887,8 @@ An agent that trades (a child)
                                              Limits that could not work on their account are refused.
   order   buy|sell <market> <size> [--parent <wallet>] [--worst-price 182.5] [--reduce-only] [--dry-run]
                                              A market order through your policy. It fills at once or fails.
+                                             Close a position with --reduce-only: such an order is let through
+                                             even when the account is under a floor.
   order   buy|sell <market> <size> --limit 148.20 [--for 10m] [--reduce-only] [--dry-run]
                                              A limit order: what does not fill at once rests on the book, for as long as
                                              your policy allows or the shorter time you name. Only if your policy lets
@@ -39859,8 +39908,8 @@ An agent that owns the account (a parent)
 
 Limits
   --market SOL:0.5:2   market, largest order, largest position, in the market's own unit. Repeat for up to 8 markets.
-  --risk 100           the most the account may lose, in USDC. The tool sets the floor that far under what the
-                       account is worth now, so you need not know its worth.
+  --risk 100           set the floor this many USDC under what the account is worth now, so you need not know
+                       its worth. A floor blocks orders. It closes nothing: an open position can lose more.
   --floor 1000         or name the floor yourself: account value, in USDC, that an order must not go below.
   --min-free 500       free collateral, in USDC, that an order must leave behind.
   --reduce-only        the agent may only shrink positions. Then a market is written SOL:0.5.
@@ -39874,7 +39923,9 @@ Limits
 
 Which key and which network
   --name <name>        the key made by keygen, kept in ~/.greenlight/. Or --key <path to a key file>.
-  GREENLIGHT_RPC_URL   the network's RPC address. Without it, the public mainnet RPC is used. --rpc overrides it.
+  GREENLIGHT_RPC_URL   the network's RPC address. --rpc overrides it. Without either, the address is read from
+                       the file ~/.greenlight/rpc-url, one line, which a person writes once. With none of these,
+                       the public mainnet RPC is used.
   --unsigned --wallet <address>
                        for grant, revoke, stop-all, order and cancel: print the transaction for a wallet that is
                        not a key file to sign.

@@ -29,7 +29,7 @@ Or copy the folder by hand. It is two files, and nothing in it needs an install:
 ## What it needs
 
 - **Node 20 or newer,** and nothing else. The tool is one file with everything it uses inside it.
-- **The network,** to reach a Solana RPC. Set `GREENLIGHT_RPC_URL`. Without it, the public mainnet RPC is used.
+- **The network,** to reach a Solana RPC. Set `GREENLIGHT_RPC_URL`, or put the address in the file `~/.greenlight/rpc-url`, on one line: the agent then never has to be given it. Without either, the public mainnet RPC is used, which is enough for a few orders and not for an agent that watches a position.
 - **A folder that lasts,** for the agent's own key: `~/.greenlight`.
 
 An agent with no machine of yours to run on, such as a chat in a browser or on a phone, cannot use it.
@@ -61,6 +61,7 @@ That opens the network to every command Codex runs, not only this tool's, so dec
 
 - **On mainnet it is real money.** Everything the tool prints says which network it is on.
 - **The limits are enforced on chain, not by this skill.** An agent that ignores every instruction here still cannot go past its policy, and it can never withdraw.
+- **A limit blocks orders. It does not close positions.** The minimum account value is checked after each order and at no other time, so a position that is already open can take the account lower. And once a policy has expired or been stopped, its agent can no longer close what it opened: the position stays on your account for you to close.
 - **The agent holds its own key, never yours.** It keeps it in `~/.greenlight`, and the tool never prints it.
 - **A blocked order is still sent, on purpose.** The failed transaction costs a fraction of a cent, and it is the record the account's owner sees.
 - **The tool can be read.** `greenlight.mjs` is the tool's own code and the packages it uses, put into one file. It is not minified.
