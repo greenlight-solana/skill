@@ -39,9 +39,10 @@ You are the child. The person signs in the Greenlight web app with their own wal
 1. Make your key once, under a name of your own: `keygen --name scout`. It prints your address.
 2. Look before you ask: `status --name scout --parent <their wallet address> --market SOL`. It shows what the account is worth and what SOL trades at. If you were not told their wallet address, ask for it.
 3. Propose the limits you need: `propose --name scout --market SOL:0.5:2 --risk 100 --ttl 24h --note "Buy 1.5 SOL in small orders today."` `--risk 100` sets the floor $100 under what the account is worth now, and orders that would take it lower are blocked. It is not a cap on losses: see the rules. The tool also says what your sizes come to in dollars, and refuses limits that could not work. A note is at most 140 characters. Give the person the link it prints. It opens the policy form filled in, and they can change anything before they sign, or close the page.
-4. See what you were given: `status --name scout --wait 10m`. It may differ from what you proposed.
+4. See what you were given: `status --name scout --wait 10m`. It waits until the person has signed, and returns at once if they already have. It may differ from what you proposed.
 5. Trade: `order buy SOL 0.5 --name scout`. It fills at once or fails. To close: `order sell SOL 0.5 --reduce-only --name scout`.
 6. To leave an order waiting at a price: `order buy SOL 0.5 --limit 148.20 --name scout`. Your policy has to allow it: ask in `propose` with `--resting 2 --order-life 10m`. `cancel <id> --name scout` takes one off the book, and `cancel --all` every one. To take a profit at a price, leave a limit order there with `--reduce-only` rather than watching the price yourself.
+7. To ask for a different policy while you have one: `propose` again with the whole policy you now need, whatever changes: other markets, larger or smaller sizes, other floors, more time, resting orders. Give the person the new link and wait the same way. `status --wait` returns when your policy changes, and `"changed": true` says it did. Until then your old limits hold. What they sign replaces the old policy whole.
 
 ## When an agent owns the account
 
@@ -91,6 +92,8 @@ Each example shows the fields that matter. Addresses are shortened here. The too
 ```
 
 A position's `entry_price`, `mark_price` and `unrealized_pnl` say how it is doing, in USDC. They are for the account's whole position in that market, which may be more than you opened.
+
+With `--wait 10m`, `status` waits, for 10 minutes at most, until your rights change: granted, changed, renewed, stopped, revoked or run out. After a `propose` it counts from the proposal, and returns at once if the person has already signed. Otherwise it counts from when it starts. It then prints the same as above, with `"changed": true` or `false`, and the `message` begins by saying which. It asks the chain once every 5 seconds while it waits, so a wait is not a loop.
 
 When you have none, `has_rights` is false and `reason` says why: `no_policy`, `policy_expired`, `policy_stopped` (the owner stopped every agent, and your policy is still there: ask for it to be granted again), `access_revoked` (Greenlight does not hold the account's trading rights now) or `no_phoenix_account`. `account` and `prices` are there all the same. `prices` covers the markets you may trade, and any you name with `--market SOL`.
 

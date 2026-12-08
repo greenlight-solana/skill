@@ -50,7 +50,7 @@ That opens the network to every command Codex runs, not only this tool's, so dec
 | --- | --- | --- |
 | `keygen` | Any agent | Makes the agent's own key, once, and prints its address. Never the key |
 | `propose` | An agent working for a person | Prints a link that opens the policy form, filled in with the limits it asks for. The person changes what they like and signs with their own wallet |
-| `status` | An agent that was given rights | Its limits, how long they last, and the account's worth, positions and leverage |
+| `status` | An agent that was given rights | Its limits, how long they last, and the account's worth, positions and leverage. With `--wait`, it waits until the person signs a proposal or the policy changes in any other way |
 | `order` | An agent that was given rights | A market order through its policy. It fills, or it is blocked and says why. With `--limit`, an order that waits on the book at a price, if the policy lets orders rest |
 | `cancel` | An agent with orders resting, or the account's owner | Takes resting orders off the book |
 | `grant`, `revoke`, `stop-all`, `list` | An agent that owns an account | Gives another agent rights, takes them back from one, stops every agent at once, and shows every policy on the account |

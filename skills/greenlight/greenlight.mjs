@@ -5802,7 +5802,7 @@ function ttlSeconds(ttl) {
 }
 
 // packages/kit/src/keys.ts
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -5848,6 +5848,7 @@ function checkName(name2) {
 }
 var keyFile = (name2) => join(home(), `${checkName(name2)}.json`);
 var parentFile = (name2) => join(home(), `${checkName(name2)}.parent`);
+var proposalFile = (name2) => join(home(), `${checkName(name2)}.proposed`);
 async function readKeyFile(path) {
   let bytes;
   try {
@@ -5922,6 +5923,35 @@ function rememberedParent(choice) {
     return address(readFileSync(parentFile(choice.name), "utf8").trim());
   } catch {
     return null;
+  }
+}
+function rememberProposal(choice, parent, rights) {
+  if (!choice.name || choice.key) {
+    return;
+  }
+  try {
+    writeFileSync(proposalFile(choice.name), JSON.stringify({ parent, rights }), { mode: 384 });
+  } catch {
+  }
+}
+function rememberedProposal(choice, parent) {
+  if (!choice.name || choice.key) {
+    return null;
+  }
+  try {
+    const saved = JSON.parse(readFileSync(proposalFile(choice.name), "utf8"));
+    return saved.parent === parent && typeof saved.rights === "string" ? saved.rights : null;
+  } catch {
+    return null;
+  }
+}
+function forgetProposal(choice) {
+  if (!choice.name || choice.key) {
+    return;
+  }
+  try {
+    rmSync(proposalFile(choice.name), { force: true });
+  } catch {
   }
 }
 
@@ -6009,11 +6039,13 @@ async function chainClock(rpc) {
 }
 async function chainTime(rpc) {
   const clock = await readAccount(rpc, CLOCK);
-  if (!clock || clock.data.length < 40) {
+  return unixTime(clock?.data ?? new Uint8Array());
+}
+function unixTime(clock) {
+  if (clock.length < 40) {
     return Math.floor(Date.now() / 1e3);
   }
-  const view2 = new DataView(clock.data.buffer, clock.data.byteOffset, clock.data.byteLength);
-  return Number(view2.getBigInt64(32, true));
+  return Number(new DataView(clock.buffer, clock.byteOffset, clock.byteLength).getBigInt64(32, true));
 }
 var COMPUTE_BUDGET = address("ComputeBudget111111111111111111111111111111");
 function computeUnitLimit(units) {
@@ -38465,6 +38497,34 @@ async function readPolicy(rpc, traderAccount, agent) {
   const policy = decodeStoredPolicy(raw.data);
   return { ...policy, address: policyAddress, stopped: isPolicyStopped(policy, delegate) };
 }
+async function readRights(rpc, parent, agent) {
+  const [traderAccount] = await findTraderAccountPda({ authority: parent });
+  const [[delegateAddress], [policyAddress]] = await Promise.all([
+    findDelegatePda({ traderAccount }),
+    findPolicyPda({ traderAccount, agent })
+  ]);
+  const { value } = await rpc.getMultipleAccounts([traderAccount, delegateAddress, policyAddress, CLOCK], { encoding: "base64" }).send();
+  const [trader, delegate, policy, clock] = value.map((account) => account ? { data: fromBase64(account.data[0]), owner: account.owner } : null);
+  if (!trader || trader.owner !== PHOENIX_PROGRAM_ADDRESS) {
+    return "no_phoenix_account";
+  }
+  const access = decodeTrader(trader.data).positionAuthority === delegateAddress;
+  if (!policy || policy.owner !== GREENLIGHT_PROGRAM_ADDRESS || !isPolicyAccount(policy.data)) {
+    return JSON.stringify({ access, policy: null });
+  }
+  const { restingOrders: _resting, ...terms } = decodeStoredPolicy(policy.data);
+  const stops = delegate && delegate.owner === GREENLIGHT_PROGRAM_ADDRESS && isDelegateAccount(delegate.data) ? decodeDelegate(delegate.data) : null;
+  const now = unixTime(clock?.data ?? new Uint8Array());
+  return JSON.stringify(
+    {
+      access,
+      policy: terms,
+      stopped: isPolicyStopped(terms, stops),
+      expired: Number(terms.expiresAt) <= now
+    },
+    (_key, value2) => typeof value2 === "bigint" ? value2.toString() : value2
+  );
+}
 async function readPolicies(rpc, trader) {
   const [found, delegate] = await Promise.all([
     rpc.getProgramAccounts(GREENLIGHT_PROGRAM_ADDRESS, { encoding: "base64", filters: getPolicyFilters(trader.traderAccount) }).send(),
@@ -39530,11 +39590,12 @@ async function propose(flags) {
     throw new ToolError("bad_arguments", `The note is limited to ${PROPOSAL_NOTE_MAX_LENGTH} characters. This one has ${flags.note.length}.`);
   }
   const rpc = connect(rpcUrl(flags.rpc));
-  const [network, exchange, trader, have] = await Promise.all([
+  const [network, exchange, trader, have, rights] = await Promise.all([
     networkName(rpc),
     readExchange(rpc),
     readTrader(rpc, parent),
-    balance(rpc, agent)
+    balance(rpc, agent),
+    readRights(rpc, parent, agent)
   ]);
   if (!trader) {
     throw new ToolError("no_phoenix_account", `${parent} has no Phoenix account on this network, so there is nothing to ask for rights on. Check the address.`);
@@ -39579,6 +39640,7 @@ async function propose(flags) {
     throw new ToolError("bad_arguments", `${error62.message}.`);
   }
   rememberParent(flags, parent);
+  rememberProposal(flags, parent, rights);
   const marketsAsked = describeMarkets({
     markets: limits.markets.map((market) => ({ market: market.symbol, max_order: market.maxOrder, max_position: market.maxPosition })),
     reduce_only: limits.reduceOnly
@@ -39589,7 +39651,7 @@ async function propose(flags) {
     describeWorth(limits, exchange),
     describeFloor(limits, margin),
     describeFees(have, asked),
-    `Nothing is granted until they sign. Then check what you were given: greenlight status ${keyHint(flags)}`
+    `Nothing is granted until they sign. To learn when they have, and what you were given: greenlight status ${keyHint(flags)} --wait 10m`
   ];
   return {
     ok: true,
@@ -39692,7 +39754,7 @@ async function revoke(flags, positionals) {
 }
 
 // packages/kit/src/commands/status.ts
-async function look(rpc, agent, parent, wanted, quick) {
+async function look(rpc, agent, parent, wanted) {
   const [network, { now, slot }, trader, feeBalance] = await Promise.all([
     networkName(rpc),
     chainClock(rpc),
@@ -39713,9 +39775,6 @@ async function look(rpc, agent, parent, wanted, quick) {
   }
   const policy = await readPolicy(rpc, trader.traderAccount, agent);
   const noRights = `You have no rights on this account. Your address is ${agent}: the parent needs it to grant them.`;
-  if (!policy && quick) {
-    return none("no_policy", noRights);
-  }
   const exchange = await readExchange(rpc);
   let margin = null;
   try {
@@ -39790,17 +39849,28 @@ async function status(flags) {
     throw new ToolError("bad_arguments", "Say whose account: --parent <the wallet that owns the Phoenix account>.");
   }
   const wanted = (flags.market ?? []).map((spec) => spec.split(":")[0] ?? "").filter(Boolean);
+  const seconds = flags.wait ? waitSeconds(flags.wait) : 0;
   const rpc = connect(rpcUrl(flags.rpc));
-  const deadline = Date.now() + (flags.wait ? waitSeconds(flags.wait) : 0) * 1e3;
-  for (; ; ) {
-    const left = deadline - Date.now();
-    const report = await look(rpc, agent, parent, wanted, left > 0);
-    if (report.has_rights || left <= 0) {
-      rememberParent(flags, parent);
-      return report;
+  const proposed = rememberedProposal(flags, parent);
+  let rights = proposed !== null || seconds > 0 ? await readRights(rpc, parent, agent) : null;
+  let waited = "";
+  let changed;
+  if (seconds > 0 && rights !== null) {
+    const before = proposed ?? rights;
+    const deadline = Date.now() + seconds * 1e3;
+    while (rights === before && Date.now() < deadline) {
+      await sleep2(Math.min(5e3, deadline - Date.now()));
+      rights = await readRights(rpc, parent, agent);
     }
-    await sleep2(Math.min(5e3, left));
+    changed = rights !== before;
+    waited = changed ? proposed !== null ? "Your rights on this account have changed since you proposed limits." : "Your rights on this account changed while you waited." : proposed !== null ? `Nothing has changed since you proposed limits, after ${duration3(seconds)} of waiting: the parent has not signed them.` : `Your rights on this account did not change in the ${duration3(seconds)} you waited.`;
   }
+  if (proposed !== null && rights !== proposed) {
+    forgetProposal(flags);
+  }
+  const report = await look(rpc, agent, parent, wanted);
+  rememberParent(flags, parent);
+  return changed === void 0 ? report : { ...report, changed, message: `${waited} ${report.message}` };
 }
 
 // packages/kit/src/commands/stop.ts
@@ -39882,6 +39952,8 @@ An agent that trades (a child)
   status  [--parent <wallet>] [--market SOL] [--wait 10m]
                                              Your rights on that account, what it is worth, and what a market trades at.
                                              It works before you have any rights: look first, then propose.
+                                             --wait waits until your rights change: since your last propose, or else
+                                             since it began. A grant, an update, a renewal, a stop, a revoke or expiry.
   propose [--parent <wallet>] --market SOL:0.5:2 [--market \u2026] --risk 100 --ttl 7d [--note "\u2026"]
                                              Print a link that shows a human parent the limits you ask for. Sends nothing.
                                              Limits that could not work on their account are refused.
